@@ -301,22 +301,36 @@ const INITIAL_TEAMS = [
 
 const STORAGE_KEY = "balilla-tournament-v5";
 
+// ⚠️ CONFIGURAZIONE NECESSARIA ⚠️
+// Sostituisci questo URL con quello del tuo Firebase Realtime Database
+// (istruzioni: chiedi a Claude "come configuro Firebase per questa app")
+const FIREBASE_URL = "INCOLLA_QUI_IL_TUO_FIREBASE_URL";
+
+const remoteConfigured = FIREBASE_URL.startsWith("http");
+
+async function remoteGet(){
+  const res = await fetch(FIREBASE_URL + "/tournament.json", { cache: "no-store" });
+  if(!res.ok) throw new Error("Errore lettura dati remoti");
+  return await res.json();
+}
+async function remoteSet(value){
+  const res = await fetch(FIREBASE_URL + "/tournament.json", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(value)
+  });
+  if(!res.ok) throw new Error("Errore scrittura dati remoti");
+}
+
+const FIXED_GROUPS = { A: ["t1","t4","t6"], B: ["t2","t3","t5"] };
+
 const defaultState = () => ({
-  phase: "setup",
+  phase: "groups",
   teams: INITIAL_TEAMS,
-  groups: null,
-  matches: [],
+  groups: FIXED_GROUPS,
+  matches: [...makeGroupMatches("A", FIXED_GROUPS.A), ...makeGroupMatches("B", FIXED_GROUPS.B)],
   knockout: null
 });
-
-function shuffle(arr){
-  const a = [...arr];
-  for(let i=a.length-1;i>0;i--){
-    const j = Math.floor(Math.random()*(i+1));
-    [a[i],a[j]] = [a[j],a[i]];
-  }
-  return a;
-}
 
 function makeGroupMatches(groupLetter, teamIds){
   const [a,b,c] = teamIds;
@@ -343,9 +357,9 @@ function computeStandings(teamIds, matches, teamsById){
 // ---------- Componenti ----------
 
 function FixtureStrip({ phase }){
-  const order = ["setup","groups","knockout","done"];
-  const labels = { setup:"Sorteggio", groups:"Gironi", knockout:"Finali", done:"Campione" };
-  const stampText = { setup:"IN CORSO", groups:"IN CORSO", knockout:"IN CORSO", done:"FATTO" };
+  const order = ["groups","knockout","done"];
+  const labels = { groups:"Gironi", knockout:"Finali", done:"Campione" };
+  const stampText = { groups:"IN CORSO", knockout:"IN CORSO", done:"FATTO" };
   const idx = order.indexOf(phase);
   return (
     <div className="fixture-strip">
@@ -461,14 +475,15 @@ function App(){
   const load = useCallback(async () => {
     if(Date.now() < suppressPollUntil.current){ return; }
     try{
-      const res = await window.storage.get(STORAGE_KEY, true);
-      if(res && res.value){
-        setState(JSON.parse(res.value));
+      if(remoteConfigured){
+        const remote = await remoteGet();
+        setState(remote || defaultState());
       } else {
-        setState(defaultState());
+        const local = localStorage.getItem(STORAGE_KEY);
+        setState(local ? JSON.parse(local) : defaultState());
       }
     }catch(e){
-      setState(defaultState());
+      console.error("Errore caricamento:", e);
     }
     setLoaded(true);
   }, []);
@@ -476,8 +491,14 @@ function App(){
   const persist = useCallback(async (next) => {
     setState(next);
     suppressPollUntil.current = Date.now() + 6000;
-    try{ await window.storage.set(STORAGE_KEY, JSON.stringify(next), true); }
-    catch(e){ console.error("Storage error", e); }
+    try{
+      if(remoteConfigured){
+        await remoteSet(next);
+      } else {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      }
+    }
+    catch(e){ console.error("Errore salvataggio:", e); }
   }, []);
 
   useEffect(() => {
@@ -493,14 +514,6 @@ function App(){
   const totalPlayed =
     (state.matches ? state.matches.filter(m=>m.played).length : 0) +
     (state.knockout ? state.knockout.semis.filter(m=>m.played).length + (state.knockout.final && state.knockout.final.played ? 1 : 0) : 0);
-
-  const doDraw = () => {
-    const order = shuffle(state.teams.map(t => t.id));
-    const groupA = order.slice(0,3);
-    const groupB = order.slice(3,6);
-    const matches = [...makeGroupMatches("A", groupA), ...makeGroupMatches("B", groupB)];
-    persist({ ...state, phase:"groups", groups:{A:groupA,B:groupB}, matches, knockout:null });
-  };
 
   const saveGroupMatch = (id, scoreA, scoreB) => {
     const matches = state.matches.map(m => m.id===id ? {...m, scoreA, scoreB, played:true} : m);
@@ -547,6 +560,14 @@ function App(){
 
   return (
     <div className="wrap">
+      {!remoteConfigured && (
+        <div style={{
+          background:'rgba(243,236,220,0.08)', color:'rgba(243,236,220,0.75)', padding:'10px 16px', borderRadius:10,
+          fontSize:12.5, fontWeight:600, textAlign:'center', marginBottom:18, border:'1px solid rgba(243,236,220,0.15)'
+        }}>
+          📱 Modalità tabellone singolo: usa un solo dispositivo per inserire i risultati durante il torneo.
+        </div>
+      )}
       <header className="hero">
         <div className="eyebrow">Prima edizione · Venerdì 31/07 · Passeig Taulat 136</div>
         <h1 className="display">Taulat Stadium</h1>
@@ -564,30 +585,25 @@ function App(){
       </div>
 
       <div className="actions">
-        {state.phase === "setup" && (
-          <button className="cta" onClick={doDraw}>Crea i gironi</button>
-        )}
         {state.phase === "groups" && groupMatchesPlayed && (
           <button className="cta" onClick={startKnockout}>Vai alle fasi finali</button>
         )}
-        {state.phase !== "setup" && (
-          <button className="cta ghost" onClick={resetAll}>Azzera torneo</button>
-        )}
+        <button className="cta ghost" onClick={resetAll}>Azzera torneo</button>
       </div>
 
       <hr className="divider" />
 
-      {state.phase === "setup" && (
-        <section>
-          <div className="section-head">
-            <h2>Le squadre</h2>
-            <span className="count mono">6 squadre</span>
-          </div>
-          <div className="teams-grid">
-            {state.teams.map(t => <TeamCard key={t.id} team={t} />)}
-          </div>
-        </section>
-      )}
+      <section>
+        <div className="section-head">
+          <h2>Le squadre</h2>
+          <span className="count mono">6 squadre</span>
+        </div>
+        <div className="teams-grid">
+          {state.teams.map(t => <TeamCard key={t.id} team={t} />)}
+        </div>
+      </section>
+
+      <hr className="divider" />
 
       {(state.phase === "groups" || state.phase === "knockout" || state.phase === "done") && (
         <section>
@@ -658,7 +674,7 @@ function App(){
         </section>
       )}
 
-      <footer className="note">Aggiornamento automatico ogni 5 secondi · condiviso con tutti i partecipanti</footer>
+      <footer className="note">I dati restano salvati su questo dispositivo, anche chiudendo la pagina</footer>
     </div>
   );
 }

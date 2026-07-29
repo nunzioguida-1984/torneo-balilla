@@ -346,10 +346,11 @@ function computeStandings(teamIds, matches, teamsById){
   teamIds.forEach(id => { table[id] = { id, name: teamsById[id].name, color: teamsById[id].color, pts:0, gf:0, gs:0, played:0 }; });
   matches.forEach(m => {
     if(!m.played) return;
-    const row = { a: table[m.teamA], b: table[m.teamB] };
-    row.a.gf += m.scoreA; row.a.gs += m.scoreB; row.a.played++;
-    row.b.gf += m.scoreB; row.b.gs += m.scoreA; row.b.played++;
-    if(m.scoreA > m.scoreB) row.a.pts += 3; else row.b.pts += 3;
+    const rowA = table[m.teamA], rowB = table[m.teamB];
+    if(!rowA || !rowB) return; // dati incoerenti (es. da una versione precedente) - ignora invece di crashare
+    rowA.gf += m.scoreA; rowA.gs += m.scoreB; rowA.played++;
+    rowB.gf += m.scoreB; rowB.gs += m.scoreA; rowB.played++;
+    if(m.scoreA > m.scoreB) rowA.pts += 3; else rowB.pts += 3;
   });
   return Object.values(table).sort((x,y) => (y.pts - x.pts) || ((y.gf-y.gs)-(x.gf-x.gs)) || (y.gf-x.gf));
 }
@@ -467,6 +468,18 @@ function StandingsTable({ rows }){
   );
 }
 
+function isValidState(s){
+  if(!s || typeof s !== "object") return false;
+  if(!s.groups || !Array.isArray(s.groups.A) || !Array.isArray(s.groups.B)) return false;
+  const validIds = new Set(INITIAL_TEAMS.map(t => t.id));
+  const allGroupIds = [...s.groups.A, ...s.groups.B];
+  if(allGroupIds.length !== 6) return false;
+  if(!allGroupIds.every(id => validIds.has(id))) return false;
+  if(!Array.isArray(s.matches)) return false;
+  if(!s.matches.every(m => validIds.has(m.teamA) && validIds.has(m.teamB))) return false;
+  return true;
+}
+
 function App(){
   const [state, setState] = useState(defaultState());
   const [loaded, setLoaded] = useState(false);
@@ -475,15 +488,17 @@ function App(){
   const load = useCallback(async () => {
     if(Date.now() < suppressPollUntil.current){ return; }
     try{
+      let candidate = null;
       if(remoteConfigured){
-        const remote = await remoteGet();
-        setState(remote || defaultState());
+        candidate = await remoteGet();
       } else {
         const local = localStorage.getItem(STORAGE_KEY);
-        setState(local ? JSON.parse(local) : defaultState());
+        candidate = local ? JSON.parse(local) : null;
       }
+      setState(isValidState(candidate) ? candidate : defaultState());
     }catch(e){
       console.error("Errore caricamento:", e);
+      setState(defaultState());
     }
     setLoaded(true);
   }, []);
